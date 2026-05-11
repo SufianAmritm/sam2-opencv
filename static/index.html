@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Wall Color Visualizer POC</title>
+    <style>
+      :root {
+        color-scheme: light;
+        font-family: Arial, sans-serif;
+        background: #f6f5f1;
+        color: #1c1d1f;
+      }
+
+      body {
+        margin: 0;
+      }
+
+      main {
+        max-width: 1120px;
+        margin: 0 auto;
+        padding: 24px;
+      }
+
+      h1 {
+        margin: 0 0 18px;
+        font-size: 24px;
+        font-weight: 700;
+      }
+
+      .toolbar {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        margin-bottom: 16px;
+      }
+
+      button,
+      input::file-selector-button {
+        border: 1px solid #202124;
+        border-radius: 6px;
+        background: #202124;
+        color: #fff;
+        padding: 9px 14px;
+        font: inherit;
+        cursor: pointer;
+      }
+
+      button:disabled {
+        cursor: not-allowed;
+        opacity: 0.55;
+      }
+
+      input[type="color"] {
+        width: 44px;
+        height: 38px;
+        padding: 2px;
+        border: 1px solid #202124;
+        border-radius: 6px;
+        background: #fff;
+      }
+
+      .stage {
+        position: relative;
+        width: 100%;
+        min-height: 420px;
+        display: grid;
+        place-items: center;
+        border: 1px solid #c7c4bc;
+        border-radius: 8px;
+        background: #ffffff;
+      }
+
+      canvas {
+        max-width: 100%;
+        max-height: 72vh;
+        cursor: crosshair;
+      }
+
+      .marker {
+        position: absolute;
+        display: none;
+        width: 16px;
+        height: 16px;
+        border: 2px solid #fff;
+        border-radius: 50%;
+        box-shadow: 0 0 0 2px #202124;
+        pointer-events: none;
+        transform: translate(-50%, -50%);
+      }
+
+      .status {
+        min-height: 24px;
+        margin-top: 12px;
+        color: #5f6368;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Wall Color Visualizer POC</h1>
+      <div class="toolbar">
+        <input id="fileInput" type="file" accept="image/jpeg,image/png">
+        <input id="colorInput" type="color" value="#A8D8EA">
+        <button id="applyButton" disabled>Apply Color</button>
+        <button id="resetButton" disabled>Reset</button>
+      </div>
+      <div class="stage" id="stage">
+        <canvas id="canvas"></canvas>
+        <div class="marker" id="marker"></div>
+      </div>
+      <div class="status" id="status"></div>
+    </main>
+    <script>
+      const fileInput = document.getElementById("fileInput");
+      const colorInput = document.getElementById("colorInput");
+      const applyButton = document.getElementById("applyButton");
+      const resetButton = document.getElementById("resetButton");
+      const canvas = document.getElementById("canvas");
+      const marker = document.getElementById("marker");
+      const statusNode = document.getElementById("status");
+      const context = canvas.getContext("2d");
+
+      let originalFile = null;
+      let originalImage = null;
+      let point = null;
+
+      function setStatus(message) {
+        statusNode.textContent = message;
+      }
+
+      function drawImage(image) {
+        canvas.width = image.naturalWidth;
+        canvas.height = image.naturalHeight;
+        context.drawImage(image, 0, 0);
+      }
+
+      function setBusy(isBusy) {
+        applyButton.disabled = isBusy || !originalFile || !point;
+        resetButton.disabled = isBusy || !originalImage;
+        fileInput.disabled = isBusy;
+        colorInput.disabled = isBusy;
+      }
+
+      function placeMarker(clientX, clientY) {
+        const stageRect = document.getElementById("stage").getBoundingClientRect();
+        marker.style.left = `${clientX - stageRect.left}px`;
+        marker.style.top = `${clientY - stageRect.top}px`;
+        marker.style.display = "block";
+      }
+
+      fileInput.addEventListener("change", () => {
+        const file = fileInput.files[0];
+        if (!file) {
+          return;
+        }
+
+        originalFile = file;
+        point = null;
+        marker.style.display = "none";
+
+        const image = new Image();
+        image.onload = () => {
+          originalImage = image;
+          drawImage(image);
+          setStatus("Click wall point.");
+          setBusy(false);
+        };
+        image.src = URL.createObjectURL(file);
+      });
+
+      canvas.addEventListener("click", (event) => {
+        if (!originalFile) {
+          return;
+        }
+
+        const rect = canvas.getBoundingClientRect();
+        const scaleX = canvas.width / rect.width;
+        const scaleY = canvas.height / rect.height;
+        point = {
+          x: (event.clientX - rect.left) * scaleX,
+          y: (event.clientY - rect.top) * scaleY
+        };
+        placeMarker(event.clientX, event.clientY);
+        setStatus(`Point: ${Math.round(point.x)}, ${Math.round(point.y)}`);
+        setBusy(false);
+      });
+
+      applyButton.addEventListener("click", async () => {
+        if (!originalFile || !point) {
+          return;
+        }
+
+        const formData = new FormData();
+        formData.append("image", originalFile);
+        formData.append("x", point.x);
+        formData.append("y", point.y);
+        formData.append("color", colorInput.value);
+
+        setBusy(true);
+        setStatus("Applying color...");
+
+        try {
+          const response = await fetch("/recolor", {
+            method: "POST",
+            body: formData
+          });
+
+          if (!response.ok) {
+            const payload = await response.json();
+            throw new Error(payload.detail || "Recolor failed");
+          }
+
+          const blob = await response.blob();
+          const image = new Image();
+          image.onload = () => {
+            drawImage(image);
+            marker.style.display = "none";
+            point = null;
+            setStatus("Done.");
+            setBusy(false);
+          };
+          image.src = URL.createObjectURL(blob);
+        } catch (error) {
+          setStatus(error.message);
+          setBusy(false);
+        }
+      });
+
+      resetButton.addEventListener("click", () => {
+        if (!originalImage) {
+          return;
+        }
+
+        drawImage(originalImage);
+        marker.style.display = "none";
+        point = null;
+        setStatus("Reset.");
+        setBusy(false);
+      });
+    </script>
+  </body>
+</html>
