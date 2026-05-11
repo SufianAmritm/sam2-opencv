@@ -214,6 +214,19 @@ It also uses more time.
 
 It also uses more memory.
 
+Available CUDA precision modes:
+
+```text
+auto
+bf16
+fp16
+fp32
+```
+
+CUDA uses TF32 when available.
+
+CPU ignores CUDA precision.
+
 Open browser:
 
 ```text
@@ -426,6 +439,7 @@ These can be changed with environment variables:
 ```text
 SAM2_MODEL_SIZE: "small" | "large"
 SAM2_QUALITY_MODE: "fast" | "balanced" | "quality" | "max"
+SAM2_CUDA_PRECISION: "auto" | "bf16" | "fp16" | "fp32"
 ```
 
 Browser sends `POST /recolor`.

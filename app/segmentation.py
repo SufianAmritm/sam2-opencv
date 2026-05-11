@@ -1,5 +1,6 @@
 import os
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 
 import cv2
@@ -18,6 +19,7 @@ LOCAL_SAM2_VENV_SITE_PACKAGES = (
 )
 DEFAULT_MODEL_SIZE = "small"
 DEFAULT_QUALITY_MODE = "balanced"
+DEFAULT_CUDA_PRECISION = "auto"
 MODEL_SETTINGS = {
     "small": {
         "checkpoint": PROJECT_ROOT / "checkpoints" / "sam2_hiera_small.pt",
@@ -42,6 +44,7 @@ QUALITY_SETTINGS = {
         "max_inference_size": 2048,
     },
 }
+CUDA_PRECISION_SETTINGS = {"auto", "bf16", "fp16", "fp32"}
 
 
 def configure_sam2_paths() -> None:
@@ -67,20 +70,28 @@ class Sam2Segmenter:
             raise FileNotFoundError(f"SAM2 checkpoint not found: {checkpoint}")
 
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        self.torch = torch
+        self.cuda_precision = resolve_cuda_precision(torch, self.device)
+        configure_torch_backend(torch, self.device)
         model = build_sam2(model_config, str(checkpoint), device=self.device)
+        model.eval()
         self.predictor = SAM2ImagePredictor(model)
 
     def segment_at_point(self, image_bgr: np.ndarray, x: float, y: float) -> np.ndarray:
+        """Segment image using one positive point prompt."""
         image_rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
-        self.predictor.set_image(image_rgb)
 
         point_coords = np.array([[x, y]], dtype=np.float32)
         point_labels = np.array([1], dtype=np.int32)
-        masks, scores, _ = self.predictor.predict(
-            point_coords=point_coords,
-            point_labels=point_labels,
-            multimask_output=True,
-        )
+
+        with self.torch.inference_mode():
+            with self.autocast_context():
+                self.predictor.set_image(image_rgb)
+                masks, scores, _ = self.predictor.predict(
+                    point_coords=point_coords,
+                    point_labels=point_labels,
+                    multimask_output=True,
+                )
 
         if masks is None or len(masks) == 0:
             raise RuntimeError("SAM2 returned no masks")
@@ -92,6 +103,16 @@ class Sam2Segmenter:
             raise RuntimeError("SAM2 returned empty mask")
 
         return mask
+
+    def autocast_context(self):
+        """Return CUDA autocast context for configured precision."""
+        if self.device != "cuda" or self.cuda_precision == "fp32":
+            return nullcontext()
+
+        if self.cuda_precision == "bf16":
+            return self.torch.autocast("cuda", dtype=self.torch.bfloat16)
+
+        return self.torch.autocast("cuda", dtype=self.torch.float16)
 
 
 _segmenter: Sam2Segmenter | None = None
@@ -131,6 +152,35 @@ def resolve_quality_settings() -> int:
         raise ValueError("SAM2_MAX_INFERENCE_SIZE must be greater than zero")
 
     return max_inference_size
+
+
+def resolve_cuda_precision(torch, device: str) -> str:
+    """Resolve CUDA precision mode from environment."""
+    precision = os.getenv("SAM2_CUDA_PRECISION", DEFAULT_CUDA_PRECISION)
+
+    if precision not in CUDA_PRECISION_SETTINGS:
+        valid_modes = ", ".join(sorted(CUDA_PRECISION_SETTINGS))
+        raise ValueError(f"SAM2_CUDA_PRECISION must be one of: {valid_modes}")
+
+    if device != "cuda":
+        return "fp32"
+
+    if precision != "auto":
+        return precision
+
+    if torch.cuda.is_bf16_supported():
+        return "bf16"
+
+    return "fp16"
+
+
+def configure_torch_backend(torch, device: str) -> None:
+    """Configure PyTorch CUDA backend for inference."""
+    if device != "cuda":
+        return
+
+    torch.backends.cuda.matmul.allow_tf32 = True
+    torch.backends.cudnn.allow_tf32 = True
 
 
 def load_segmenter() -> None:
